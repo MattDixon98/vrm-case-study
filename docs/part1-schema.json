@@ -42,7 +42,7 @@
       "type": "number"
     },
     "method_version": {
-      "description": "Which version of the calculation produced the row, e.g. 'act365/nav-incl@1.0'.",
+      "description": "Which version of the calculation produced the row, e.g. 'v1' (actual/365 day count, NAV includes that day's cashflow). A change to the calculation gets a new version.",
       "type": "string",
       "minLength": 1
     },
@@ -134,10 +134,11 @@
         "fund_key": { "$ref": "#/$defs/surrogate_key", "description": "FK to dim_fund.fund_key." },
         "as_of_date": { "type": "string", "format": "date", "description": "The client's projection date." },
         "received_at": { "type": "string", "format": "date-time" },
-        "source_file_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the uploaded file." },
+        "source_file_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the uploaded file. Traces the snapshot back to its upload." },
+        "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the cleaned cashflows. Unique per fund: the same projections re-sent in another file don't create a new snapshot." },
         "is_current": { "type": "boolean", "description": "True for the latest projections of the fund." }
       },
-      "required": ["snapshot_key", "fund_key", "as_of_date", "received_at", "source_file_hash", "is_current"],
+      "required": ["snapshot_key", "fund_key", "as_of_date", "received_at", "source_file_hash", "content_hash", "is_current"],
       "additionalProperties": false
     },
 
@@ -154,7 +155,8 @@
         "currency_key": { "$ref": "#/$defs/surrogate_key", "description": "FK to dim_currency.currency_key: the deal's local currency." },
         "source_row_id": { "type": "string", "minLength": 1, "description": "The client's own row ID, used in issue reports." },
         "amount_local": { "$ref": "#/$defs/amount", "not": { "const": 0 }, "description": "Signed: investments are negative, interest and principal positive." },
-        "amount_base_client": { "$ref": "#/$defs/amount", "description": "Base-currency amount as supplied by the client. Kept for reconciliation only." }
+        "amount_base_client": { "$ref": "#/$defs/amount", "description": "Base-currency amount as supplied by the client, at their projected FX rate. Used for the fund-level IRR." },
+        "carried_from_snapshot_key": { "oneOf": [{ "$ref": "#/$defs/surrogate_key" }, { "type": "null" }], "description": "FK to dim_snapshot.snapshot_key. Set when the row was copied from an older snapshot because the deal's new projections were rejected." }
       },
       "required": ["snapshot_key", "fund_key", "deal_key", "cashflow_date_key", "cashflow_type_key", "currency_key", "source_row_id", "amount_local"],
       "additionalProperties": false
@@ -171,7 +173,7 @@
         "valuation_date_key": { "$ref": "#/$defs/date_key", "description": "FK to dim_date.date_key." },
         "cashflow_local": { "$ref": "#/$defs/amount", "description": "Net cashflow on the valuation date (0 if none)." },
         "nav_local": { "$ref": "#/$defs/amount", "description": "PV of all cashflows on or after the valuation date, discounted at irr_used." },
-        "nav_base": { "$ref": "#/$defs/amount", "description": "nav_local converted to the fund's base currency." },
+        "nav_base": { "$ref": "#/$defs/amount", "description": "nav_local converted to the fund's base currency at the client's projection rate." },
         "irr_used": { "type": "number", "description": "The currency IRR used to discount. Copy of irr.irr. decimal(12,10) in the database." },
         "method_version": { "$ref": "#/$defs/method_version" }
       },
@@ -200,7 +202,7 @@
       "description": "Grain: one forward trade, from recommendation to settlement (accumulating snapshot). approved_date_key and settled_date_key are null until that stage is reached; the recommended, trade and value dates are known from the start.",
       "type": "object",
       "properties": {
-        "trade_ref": { "type": "string", "minLength": 1, "description": "Unique reference; also sent to the bank as the order ID." },
+        "trade_ref": { "type": "string", "minLength": 1, "description": "Unique reference, built from fund, sell currency, trade date and snapshot (e.g. FUND-I-GBP-20270331-S42) so a re-run reaches the same row. Also sent to the bank as the order ID. (fund_key, sell_currency_key, trade_date_key, snapshot_key) is unique too." },
         "fund_key": { "$ref": "#/$defs/surrogate_key", "description": "FK to dim_fund.fund_key." },
         "snapshot_key": { "$ref": "#/$defs/surrogate_key", "description": "FK to dim_snapshot.snapshot_key: the projections the trade was sized from." },
         "sell_currency_key": { "$ref": "#/$defs/surrogate_key", "description": "FK to dim_currency.currency_key: the exposure currency, e.g. GBP." },
@@ -210,7 +212,7 @@
         "trade_date_key": { "$ref": "#/$defs/date_key", "description": "FK to dim_date.date_key: the planned or actual trade (roll) date." },
         "value_date_key": { "$ref": "#/$defs/date_key", "description": "FK to dim_date.date_key: when the forward settles, 3 months after the trade date." },
         "settled_date_key": { "oneOf": [{ "$ref": "#/$defs/date_key" }, { "type": "null" }], "description": "FK to dim_date.date_key." },
-        "status": { "type": "string", "enum": ["recommended", "approved", "traded", "settled", "rejected", "superseded"] },
+        "status": { "type": "string", "enum": ["recommended", "approved", "submitted", "traded", "settled", "rejected", "failed", "superseded"], "description": "submitted: sent to the bank, not yet confirmed. A timeout leaves the trade submitted until reconciled. failed: the bank has no record of it and it could not be placed." },
         "action": { "type": "string", "enum": ["NEW", "ROLL", "INCREASE", "DECREASE", "CLOSE"] },
         "rolled_from_trade_ref": { "type": ["string", "null"], "description": "trade_ref of the forward this one replaces." },
         "nav_hedged": { "$ref": "#/$defs/amount", "description": "The NAV this trade was sized from, in the sell currency." },
@@ -222,6 +224,11 @@
       "required": ["trade_ref", "fund_key", "snapshot_key", "sell_currency_key", "buy_currency_key", "recommended_date_key", "trade_date_key", "value_date_key", "status", "action", "nav_hedged", "hedge_ratio", "notional_sell"],
       "additionalProperties": false,
       "allOf": [
+        {
+          "description": "A submitted trade must have its approval date.",
+          "if": { "properties": { "status": { "const": "submitted" } }, "required": ["status"] },
+          "then": { "required": ["approved_date_key"], "properties": { "approved_date_key": { "$ref": "#/$defs/date_key" } } }
+        },
         {
           "description": "A traded or settled trade must have its approval date and executed amounts.",
           "if": { "properties": { "status": { "enum": ["traded", "settled"] } }, "required": ["status"] },

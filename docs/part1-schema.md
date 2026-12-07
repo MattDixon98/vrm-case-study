@@ -1,9 +1,5 @@
 # Part 1: Schema Design
 
-> Sketch data model definitions for the cashflow, NAV schedule, and FX hedge
-> trade entities. Explain how they relate to Fund, Deal, and Currency, and how
-> you'd handle schema evolution.
-
 ## Approach: a dimensional (star) model
 
 The model has **fact tables** that hold the numbers (cashflow amounts, NAVs,
@@ -34,7 +30,7 @@ They share these dimensions:
 | `dim_currency` | ISO currency codes |
 | `dim_date` | One row per calendar day, with year, quarter, quarter-end and roll-date flags |
 | `dim_cashflow_type` | Investment, Interest, Principal Repayment |
-| `dim_snapshot` | **Which version of the projections** a row belongs to. Clients revise their projections, so this is how old and new figures sit side by side. |
+| `dim_snapshot` | Each row is one version of a fund's cashflow projections, meaning the complete set as the client sent it. Each revision is a new version, so old and new figures sit side by side. |
 
 ## Diagram
 
@@ -94,7 +90,8 @@ erDiagram
         int fund_key FK
         date as_of_date "client's projection date"
         timestamp received_at
-        varchar source_file_hash
+        varchar source_file_hash "the uploaded file"
+        varchar content_hash "the cleaned cashflows"
         bool is_current "latest projections for the fund"
     }
     cashflow {
@@ -107,6 +104,7 @@ erDiagram
         varchar source_row_id "client's row ID"
         decimal amount_local
         decimal amount_base_client "as supplied"
+        int carried_from_snapshot_key "set if copied from an older snapshot"
     }
     nav {
         int snapshot_key FK
@@ -115,7 +113,7 @@ erDiagram
         int valuation_date_key FK
         decimal cashflow_local "net cashflow that day"
         decimal nav_local
-        decimal nav_base
+        decimal nav_base "at the client's projection rate"
         decimal irr_used
         varchar method_version
     }
@@ -186,13 +184,25 @@ erDiagram
 | `currency_key` | FK → `dim_currency` | The deal's local currency |
 | `source_row_id` | text | The client's own row ID, so an issue report can point to their row |
 | `amount_local` | decimal(20,4) | Signed: investment < 0, interest and principal > 0 |
-| `amount_base_client` | decimal(20,4) | The base amount **as the client supplied it**. Kept for reconciliation; analytics use our own FX rates. |
+| `amount_base_client` | decimal(20,4) | The base amount **as the client supplied it**, i.e. at the client's projected FX rate. Used for the fund-level IRR (see below). |
+| `carried_from_snapshot_key` | FK → `dim_snapshot`, nullable | Set when the row was copied from an older snapshot because the deal's new projections were rejected. Non-null means "out of date". |
 
 - **Money is stored as exact decimals.** Only the IRR calculation converts to float.
 - **A revision adds rows, it never overwrites them.** A revised projection
   arrives as a new `dim_snapshot` row plus a new set of `cashflow`
   rows. The old rows stay, so we can always answer "what did we believe
   when we placed that hedge?"
+- **Every snapshot is a complete picture of the fund.** NAV and hedges are
+  per fund × currency, so a deal missing from a snapshot would quietly
+  under-hedge. If a deal's new projections are rejected, its rows from the
+  previous snapshot are copied in, with `carried_from_snapshot_key` set, so
+  reports can flag them as out of date.
+- **Analytics use the client's FX rates, not market rates.** Future spot
+  rates can't be known, and the rates implied by the client's projections
+  are the one consistent assumption. It also means a snapshot's analytics
+  depend only on that snapshot, so recomputing them always gives the same
+  answer. Market rates are used only when sizing and pricing hedges
+  (`fx_hedge_trade.forward_rate`), and hedges are sized in local currency.
 
 ### `nav`
 
@@ -207,9 +217,9 @@ This table is the NAV schedule.
 | `valuation_date_key` | FK → `dim_date` | |
 | `cashflow_local` | decimal(20,4) | Net cashflow on that date (all deals in that currency) |
 | `nav_local` | decimal(20,4) | PV of all cashflows on or after that date, discounted at `irr_used` |
-| `nav_base` | decimal(20,4) | `nav_local` converted at that date's rate, for fund-level views |
+| `nav_base` | decimal(20,4) | `nav_local` converted at the client's projection rate for that currency (the local/base ratio of its cashflows), for fund-level views |
 | `irr_used` | decimal(12,10) | The currency IRR used to discount |
-| `method_version` | text | e.g. `act365/nav-incl@1.0`, so results are comparable if the method changes |
+| `method_version` | text | Which version of the calculation produced the row, e.g. `v1` (actual/365 day count, NAV includes that day's cashflow). A change to the calculation gets a new version, so old and new results can be compared. |
 
 - **Grouped by currency, not deal,** because hedges are placed per currency.
   A per-deal NAV could be added later as a separate fact table.
@@ -241,13 +251,20 @@ This is an **accumulating snapshot** fact table. One row follows a trade
 through its stages, and gets a date filled in as it reaches each one:
 
 ```
-recommended → approved → traded → settled
-                   ↘ rejected / superseded
+recommended → approved → submitted → traded → settled
+     ↘ rejected / superseded     ↘ rejected (by the bank) / failed
 ```
+
+`submitted` means the order has been sent to the bank but not yet
+confirmed. If the bank's response times out, the trade stays `submitted`
+rather than being marked failed straight away, because it may well have
+been executed. A reconciliation job asks the bank about it first. It
+becomes `failed` only once the bank confirms it has no such trade and it
+still can't be placed (Part 2).
 
 | Column | Type | Notes |
 |---|---|---|
-| `trade_ref` | text | Unique reference. Also the idempotency key sent to the bank, so a retried submission can't create a second trade. |
+| `trade_ref` | text | Unique reference, **built from** fund, sell currency, trade date and snapshot (e.g. `FUND-I-GBP-20270331-S42`). So a re-run of the recommendation step for the same inputs arrives at the same row rather than a new one. Also sent to the bank as the order ID, so a retried submission can't create a second trade. |
 | `fund_key` | FK → `dim_fund` | The fund the trade hedges |
 | `snapshot_key` | FK → `dim_snapshot` | The projections the trade was sized from |
 | `sell_currency_key` | FK → `dim_currency` | The currency being hedged, e.g. GBP |
@@ -257,7 +274,7 @@ recommended → approved → traded → settled
 | `trade_date_key` | FK → `dim_date` | The roll date the trade is (or was) placed on |
 | `value_date_key` | FK → `dim_date` | When the forward settles, 3 months after the trade date |
 | `settled_date_key` | FK → `dim_date` | When it actually settled; empty until then |
-| `status` | enum | `recommended`, `approved`, `traded`, `settled`, `rejected` or `superseded` |
+| `status` | enum | `recommended`, `approved`, `submitted`, `traded`, `settled`, `rejected`, `failed` or `superseded` |
 | `action` | enum | `NEW`, `ROLL`, `INCREASE`, `DECREASE` or `CLOSE` |
 | `rolled_from_trade_ref` | text | Links each quarter's forward to the one it replaces, so a currency's whole rolling programme can be read as one chain |
 | `nav_hedged` | decimal(20,4) | The NAV the trade was sized from, in the sell currency |
@@ -270,6 +287,11 @@ recommended → approved → traded → settled
 as the trade progresses. Amounts and currencies never change once a trade
 is executed. If a revision changes the NAV, the result is a **new**
 `INCREASE` or `DECREASE` trade, not an edit to the existing one.
+
+**Unique keys:** `trade_ref`, and equivalently (`fund_key`,
+`sell_currency_key`, `trade_date_key`, `snapshot_key`). There is at most one
+recommended trade per fund, currency and trade date for a given set of
+projections.
 
 ## How it relates to Fund, Deal and Currency
 
@@ -339,13 +361,13 @@ ORDER BY d.full_date, s.as_of_date;
 |---|---|
 | **Fund projections revised** | New `dim_snapshot` row with new fact rows. Nothing is overwritten. `is_current` moves to the new snapshot. |
 | **A fund or deal's details change** (renamed, restructured, base currency changed) | **Slowly changing dimension, type 2:** history is kept by adding a **new row** for each change instead of overwriting the old one. The old row is closed (`valid_to` set, `is_current = false`) and a new row is inserted with the new details. Facts keep pointing to the version that was true at the time. This is what the `valid_from`, `valid_to` and `is_current` columns on `dim_fund` and `dim_deal` are for. |
-| **Clients start supplying a deal ID** | The sample has no deal ID, and has one loan per fund per currency, so `deal_code` is currently derived from fund + currency (e.g. `FUND-I-GBP`). Once clients send a real deal ID, it becomes a required input column and fills `deal_code` instead. `dim_deal` already exists, so no table changes. This matters once a fund holds two loans in the same currency. |
+| **Clients start supplying a deal ID** | The sample has no deal ID, and has one loan per fund per currency, so `deal_code` is currently derived from fund + currency (e.g. `FUND-I-GBP`). `Deal ID` is already an optional column in the upload format ([cashflow-upload-v1.json](cashflow-upload-v1.json)); once clients send it, it fills `deal_code` instead, and v2 of the format makes it required. `dim_deal` already exists, so no table changes. This matters once a fund holds two loans in the same currency. |
 | **New attribute needed** (e.g. deal seniority, sector) | Add a nullable column to the dimension. Existing queries are unaffected. |
 | **New measure needed** (e.g. NAV sensitivity to rates) | Add a nullable column to the fact table, or a new fact table if it has a different grain. |
 | **New cashflow type** (e.g. Fee, PIK interest) | A new row in `dim_cashflow_type`, not a schema change. The analytics reject unknown types rather than treating them as zero. |
 | **Calculation method changes** | Recompute, adding **new rows** to `nav` and `irr` tagged with the new `method_version`. The old rows are kept, so both versions can be compared side by side; old results are never edited. |
 | **Client changes their file layout** | Handled before the warehouse: one column-mapping config per client, and every raw file is kept unchanged so it can be re-processed (see Part 2). |
-| **Breaking changes to the input contract** | The Pydantic models (Part 3) are versioned. Within a version only additive changes are allowed (new optional fields); a breaking change gets a new version, and both are accepted while clients migrate. |
+| **Breaking changes to the input contract** | The upload format is published as a versioned JSON Schema, [cashflow-upload-v1.json](cashflow-upload-v1.json), and the Pydantic models (Part 3) follow the same versions. Within a version only additive changes are allowed (new optional fields); a breaking change gets a new version, and both are accepted while clients migrate. |
 | **Database migrations** | Two parts.<br><br>**Structure:** every change to tables or columns is a versioned migration script (SQL), kept in the repo and applied automatically on deploy, so every environment has the same schema.<br><br>**Data:** filling a new column is a backfill job: an SQL update for simple cases, or re-running the ETL pipeline from the stored raw files when the value has to be derived again.<br><br>Changes are made in small backwards-compatible steps: add the new column → backfill it → switch queries over → drop the old column in a later release. The pipeline keeps running throughout. |
 
 ## What the star schema doesn't do by itself
