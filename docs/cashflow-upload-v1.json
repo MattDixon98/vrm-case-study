@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/vrm/cashflow-upload/v1.json",
+  "title": "Cashflow projection upload, v1",
+  "description": "The format clients send their projected cashflows in. A file is a list of rows. CSV and Excel uploads are read row by row and each row is checked against cashflow_row; API uploads send the list as JSON. This is the published contract: the pipeline also repairs small mistakes (see docs/part2-pipeline.md), but files should meet this format. The projection (as-of) date applies to the whole file, so it is sent with the upload (portal field or API parameter), not in each row.",
+  "type": "array",
+  "minItems": 1,
+  "items": { "$ref": "#/$defs/cashflow_row" },
+
+  "$defs": {
+    "currency": {
+      "description": "ISO 4217 code. Only currencies the platform supports are accepted.",
+      "enum": ["EUR", "GBP", "USD", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK"]
+    },
+
+    "cashflow_row": {
+      "title": "One projected cashflow",
+      "type": "object",
+      "properties": {
+        "ID": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The client's row ID. Must be unique within the file; used when reporting problems back to the client."
+        },
+        "Fund Name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Deal ID": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Which loan the cashflow belongs to. Optional in v1: if missing, fund + currency is treated as the deal. Planned to be required in v2."
+        },
+        "Date": {
+          "type": "string",
+          "pattern": "^\\d{2}/\\d{2}/\\d{4}( 00:00)?$",
+          "description": "Day first: DD/MM/YYYY, optionally followed by ' 00:00'."
+        },
+        "Cashflow Type": {
+          "enum": ["Investment", "Interest", "Principal Repayment"]
+        },
+        "Local Currency": {
+          "$ref": "#/$defs/currency"
+        },
+        "Cashflow Amount Local": {
+          "type": "number",
+          "not": { "const": 0 },
+          "description": "In the local currency. Investments are negative; interest and principal are positive."
+        },
+        "Cashflow Amount Base": {
+          "type": "number",
+          "not": { "const": 0 },
+          "description": "The same cashflow in the fund's base currency, with the same sign as the local amount. Used for reconciliation."
+        },
+        "Base Currency": {
+          "$ref": "#/$defs/currency"
+        }
+      },
+      "required": [
+        "ID",
+        "Fund Name",
+        "Date",
+        "Cashflow Type",
+        "Local Currency",
+        "Cashflow Amount Local",
+        "Cashflow Amount Base",
+        "Base Currency"
+      ],
+      "allOf": [
+        {
+          "description": "Investments are money going out, so both amounts are negative.",
+          "if": {
+            "properties": { "Cashflow Type": { "const": "Investment" } },
+            "required": ["Cashflow Type"]
+          },
+          "then": {
+            "properties": {
+              "Cashflow Amount Local": { "exclusiveMaximum": 0 },
+              "Cashflow Amount Base": { "exclusiveMaximum": 0 }
+            }
+          }
+        },
+        {
+          "description": "Interest and principal are money coming in, so both amounts are positive.",
+          "if": {
+            "properties": { "Cashflow Type": { "enum": ["Interest", "Principal Repayment"] } },
+            "required": ["Cashflow Type"]
+          },
+          "then": {
+            "properties": {
+              "Cashflow Amount Local": { "exclusiveMinimum": 0 },
+              "Cashflow Amount Base": { "exclusiveMinimum": 0 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
