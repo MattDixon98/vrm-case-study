@@ -103,6 +103,12 @@ owner, so a bug in one component can't corrupt another's data. Analytics works o
 cashflows, hedging sizes trades from the NAV that analytics stored rather
 than computing its own, and serving can only read.
 
+Hedging sizes each forward to 100% of NAV on the roll date after that
+day's cashflow. On a cashflow date NAV(t) still counts cash that has just
+been paid or received, so hedging it as-is would hedge nothing at
+inception, where NAV(0) = 0, and would over-hedge by a coupon on every
+coupon date.
+
 ## Dirty data handling
 
 The format clients should send is published as a JSON Schema,
@@ -241,13 +247,14 @@ def recommend_hedges(fund_code, as_of=today()):
     fund = dim_fund.current(fund_code)
     snapshot = dim_snapshot.current(fund_code)
     roll_date = dim_date.next_roll_date(on_or_after=as_of)
-    value_date = dim_date.next_roll_date(after=roll_date)
 
     # Include currencies with an open forward but no exposure left, so they get closed.
     currencies = nav.currencies(snapshot) | fx_hedge_trade.open_currencies(fund)
 
     for currency in currencies - {fund.base_currency}:
         target = HEDGE_RATIO * exposure_to_hedge(snapshot, currency, roll_date)
+        value_date = min(dim_date.next_roll_date(after=roll_date),
+                         final_cashflow_date(snapshot, currency))   # settles with the principal
         maturing = fx_hedge_trade.maturing(fund, currency, on=roll_date)
         live = fx_hedge_trade.open_notional(fund, currency, after=roll_date)
 
@@ -255,9 +262,11 @@ def recommend_hedges(fund_code, as_of=today()):
         if action:
             fx_hedge_trade.upsert_recommendation(     # only touches rows still 'recommended'
                 trade_ref=make_trade_ref(fund, currency, roll_date, snapshot),
-                action=action, notional_sell=notional,
+                action=action,
+                notional_sell=notional,
                 rolled_from=maturing if action == "ROLL" else None,
-                trade_date=roll_date, value_date=value_date,
+                trade_date=roll_date,
+                value_date=value_date,
             )
 
     fx_hedge_trade.supersede(fund, older_than=snapshot)   # not yet sent to the bank
@@ -278,7 +287,7 @@ def decide_action(target, live, maturing, min_trade):
 
 def exposure_to_hedge(snapshot, currency, on_date):
     row = nav.get(snapshot, currency, on_date)
-    return 0 if row is None else row.nav_local - row.cashflow_local   # see Open questions
+    return 0 if row is None else row.nav_local - row.cashflow_local   # after that day's cashflow
 
 
 # --- Step 6: Execution -----------------------------------------------------
@@ -301,22 +310,3 @@ def transition(trade, from_status, to_status, **fields):
     if fx_hedge_trade.update_where(trade, status=from_status, set_status=to_status, **fields) == 0:
         raise ConcurrentChange(trade)                 # another worker moved it first
 ```
-
-## Open questions and notes
-
-- **Which NAV is hedged.** As defined in the brief, NAV(t) includes that
-  day's cashflow. Hedging that figure would cover a coupon that's received
-  and converted at spot the same day. The pseudocode hedges NAV after that
-  day's cashflow. This needs confirming, because the brief says "100% of NAV".
-- **The last quarter.** The final forward should mature on the principal
-  repayment date and be sized to the principal, so they settle together.
-  After that, NAV is 0 and nothing is open, so no further trade is
-  recommended. `CLOSE` is for the other case, where a forward is still open but
-  the exposure has gone (a loan repaid early, or dropped from the
-  projections).
-- **Minimum trade size.** A revision that moves NAV by a few thousand
-  shouldn't produce a trade. `decide_action` skips changes below a minimum
-  size per currency, or within a band such as 95–105% of target.
-- **Netting across funds.** Exposure is per fund, as the brief asks.
-  Netting the same currency across funds would mean fewer, larger trades.
-  It's a natural next step.
