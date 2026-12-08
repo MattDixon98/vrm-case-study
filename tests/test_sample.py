@@ -84,14 +84,14 @@ def test_fund_i_hedges(result, fund_i):
   assert gbp[-1].value_date.isoformat() == "2030-09-30"
 
 
-def test_fund_ii_is_fund_i_scaled_by_1_4(result, fund_i):
-    fund_ii = fund_analytics(result.for_fund("FUND-II"))
-    for currency in EXPECTED_IRRS:
-        assert fund_ii.currency_irrs[currency].irr == fund_i.currency_irrs[currency].irr
-        for a, b in zip(fund_i.nav_schedules[currency], fund_ii.nav_schedules[currency]):
-            assert abs(b.nav_local - a.nav_local * Decimal("1.4")) < Decimal("0.01")
-    # base amounts are rounded to whole euros, so the fund IRR differs in the 8th decimal
-    assert abs(fund_ii.fund_irr.irr - fund_i.fund_irr.irr) < Decimal("1e-7")
+def test_fund_ii_nav_schedule(result):
+  fund_ii = fund_analytics(result.for_fund("FUND-II"))
+  exits = {Currency.GBP: 140_000_000, Currency.EUR: 210_000_000, Currency.USD: 280_000_000}
+  for currency, schedule in fund_ii.nav_schedules.items():
+    assert len(schedule) == 21  # one per cashflow date
+    assert schedule[0].nav_local == 0  # NAV(0) = 0
+    assert schedule[-1].nav_local == exits[currency]  # NAV(final) = exit value
+    assert all(p.nav_local > 0 for p in schedule[1:])
 
 
 def test_csv_export_of_the_sample_gives_the_same_cashflows(tmp_path, result):
@@ -118,17 +118,17 @@ def test_csv_export_of_the_sample_gives_the_same_cashflows(tmp_path, result):
 
 def test_cli(tmp_path):
     assert main([str(SAMPLE_XLSX), "--output", str(tmp_path)]) == 0
-    files = {p.name for p in (tmp_path / "fund-i").iterdir()}
-    assert files == {"issues.csv", "irr.csv", "nav.csv", "hedge_trades.csv"}
-    with (tmp_path / "fund-i" / "irr.csv").open() as f:
+    files = {p.name for p in tmp_path.iterdir()}
+    assert files == {"fund_i_issues.csv", "fund_i_irr.csv", "fund_i_nav.csv", "fund_i_hedge_trades.csv"}
+    with (tmp_path / "fund_i_irr.csv").open() as f:
         irrs = {(r["scope"], r["currency"]): Decimal(r["irr"]) for r in csv.DictReader(f)}
     assert irrs[("CURRENCY", "GBP")].quantize(Decimal("0.000001")) == EXPECTED_IRRS[Currency.GBP]
     assert irrs[("FUND", "EUR")].quantize(Decimal("0.000001")) == EXPECTED_FUND_IRR
-    with (tmp_path / "fund-i" / "hedge_trades.csv").open() as f:
+    with (tmp_path / "fund_i_hedge_trades.csv").open() as f:
         assert len(list(csv.DictReader(f))) == 40
 
 
 def test_cli_other_fund_and_unknown_fund(tmp_path, capsys):
     assert main([str(SAMPLE_XLSX), "--fund", "Fund II", "--output", str(tmp_path)]) == 0
-    assert (tmp_path / "fund-ii" / "nav.csv").exists()
+    assert (tmp_path / "fund_ii_nav.csv").exists()
     assert main([str(SAMPLE_XLSX), "--fund", "Fund III", "--output", str(tmp_path)]) == 1

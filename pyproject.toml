@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+docs = ["matplotlib>=3.8"]  # scripts/plot_nav_hedge.py
 
 [project.scripts]
 vrm = "vrm.__main__:main"

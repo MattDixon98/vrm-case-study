@@ -74,6 +74,14 @@ class TestNav:
     schedule = nav_schedule("F", Currency.GBP, self.FLOWS, 0.10, projection_rate=Decimal("1.2"))
     assert schedule[-1].nav_base == Decimal("132.0000")
 
+  def test_scaling_the_cashflows_scales_nav(self):
+    flows = [(D0, -100.0), (date(2025, 7, 1), 5.0), (D1, 104.0)]
+    scaled = [(d, a * 3) for d, a in flows]
+    original = nav_schedule("F", Currency.GBP, flows, xirr(flows))
+    tripled = nav_schedule("F", Currency.GBP, scaled, xirr(scaled))
+    for a, b in zip(original, tripled, strict=True):
+      assert b.nav_local == pytest.approx(a.nav_local * 3, abs=Decimal("0.0001"))
+
   def test_no_negative_zero(self):
     schedule = nav_schedule("F", Currency.GBP, self.FLOWS, xirr(self.FLOWS))
     assert str(schedule[0].nav_local) == "0.0000"

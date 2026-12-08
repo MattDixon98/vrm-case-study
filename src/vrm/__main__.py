@@ -65,17 +65,22 @@ def main(argv: Sequence[str] | None = None) -> int:
   snapshot_id = content_hash(cashflows)[:8]
   trades = recommend_hedges(analytics, snapshot_id)
 
-  # One CSV per table
-  out = args.output / code.lower()
+  # One CSV per table, named after the fund, e.g. fund_i_hedge_trades.csv
+  out = args.output
   out.mkdir(parents=True, exist_ok=True)
+  prefix = code.lower().replace("-", "_")
   nav_points = [point for schedule in analytics.nav_schedules.values() for point in schedule]
-  _write_csv(out / "issues.csv", result.issues)
-  _write_csv(out / "irr.csv", analytics.irrs)
-  _write_csv(out / "nav.csv", nav_points)
-  _write_csv(out / "hedge_trades.csv", trades)
+  tables = {
+    "issues": result.issues,
+    "irr": analytics.irrs,
+    "nav": nav_points,
+    "hedge_trades": trades,
+  }
+  for name, rows in tables.items():
+    _write_csv(out / f"{prefix}_{name}.csv", rows)
 
   print(f"{args.file}: {len(result.cashflows)} of {result.rows_read} rows loaded, {len(result.issues)} issues")
-  print(f"Wrote issues.csv, irr.csv, nav.csv and hedge_trades.csv to {out}/")
+  print(f"Wrote {', '.join(f'{prefix}_{name}.csv' for name in tables)} to {out}/")
   return 0
 
 
