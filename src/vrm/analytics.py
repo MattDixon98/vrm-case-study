@@ -68,7 +68,7 @@ def present_value(flows: Sequence[Flow], rate: float, on: date) -> float:
 def xirr(flows: Iterable[Flow], tolerance: float = 1e-13, max_iterations: int = 300) -> float:
   """Find the rate at which the flows' present value is zero, by bisection."""
   # Drop dates where the cashflows cancel out
-  netted = []
+  netted: list[Flow] = []
   for flow_date, amount in net_by_date(flows):
     if amount != 0:
       netted.append((flow_date, amount))
@@ -181,7 +181,7 @@ def nav_schedule(
   else:
     valuation_dates = sorted(set(dates))
   irr_used = to_rate(rate)
-  schedule = []
+  schedule: list[NavPoint] = []
   for valuation_date in valuation_dates:
     nav = to_amount(present_value(netted, rate, valuation_date))
     # Base-currency NAV at the client's projected FX rate is for reporting only, since hedging uses the local NAV

@@ -28,7 +28,7 @@ def reject_duplicate_ids(
   counts = Counter(r.id for r in records)
 
   # IDs that appear more than once
-  dupes = set()
+  dupes: set[int] = set()
   for row_id, count in counts.items():
     if count > 1:
       dupes.add(row_id)
@@ -39,7 +39,7 @@ def reject_duplicate_ids(
     issues.append(make_issue(row_id, "ID", row_id, Severity.ERROR, "duplicate_id", message))
 
   # Keep only the records whose ID is unique
-  kept = []
+  kept: list[CashflowRecord] = []
   for record in records:
     if record.id not in dupes:
       kept.append(record)
@@ -51,6 +51,7 @@ def check_base_currency_per_fund(records: list[CashflowRecord]) -> None:
   by_fund: dict[str, set[str]] = defaultdict(set)
   for record in records:
     by_fund[record.fund_name].add(record.base_currency.value)
+  
   for fund, currencies in by_fund.items():
     if len(currencies) > 1:
       raise FileRejected(f"{fund} has more than one base currency: {', '.join(sorted(currencies))}")
@@ -86,7 +87,7 @@ def reject_fx_outliers(
         issues.append(issue)
 
   # Keep only the records whose rate matches their deal
-  kept = []
+  kept: list[CashflowRecord] = []
   for record in records:
     if record.id not in bad:
       kept.append(record)

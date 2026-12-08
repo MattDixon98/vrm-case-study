@@ -39,12 +39,12 @@ def _table(
     text_rows.append([str(cell) for cell in row])
 
   # Each column is as wide as its widest cell
-  widths = []
+  widths: list[int] = []
   for column in range(len(header)):
     widths.append(max(len(row[column]) for row in text_rows))
 
   def format_row(row: list[str]) -> str:
-    parts = []
+    parts: list[str] = []
     for column, cell in enumerate(row):
       # Amounts such as '1,234.00' are right-aligned so their digits line up
       looks_numeric = cell[:1] in "-0123456789" and "," in cell
@@ -65,7 +65,7 @@ def _print_issues(issues: Iterable[Issue], out: TextIO | None = None) -> None:
   if not issues:
     return
   header = ["Row", "Field", "Raw value", "Severity", "What happened"]
-  rows = []
+  rows: list[list[object]] = []
   for issue in issues:
     row_id = issue.row_id or "-"
     rows.append([row_id, issue.field, repr(issue.raw_value), issue.severity.value, issue.message])
@@ -184,7 +184,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   _print_trades(trades)
 
   out = args.output / code.lower()
-  nav_points = []
+  nav_points: list[NavPoint] = []
   for schedule in analytics.nav_schedules.values():
     nav_points.extend(schedule)
   _write_csv(out / "issues.csv", result.issues)

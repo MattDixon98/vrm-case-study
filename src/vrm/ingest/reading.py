@@ -17,14 +17,14 @@ def _rows_from_table(rows: list[list[Any]]) -> list[dict[str, Any]]:
     raise FileRejected("file is empty")
 
   # Every other row becomes a dict, skipping blank lines such as those at the end of a sheet
-  header = []
+  header: list[str] = []
   for cell in rows[0]:
     if cell is None:
       header.append("")
     else:
       header.append(str(cell).strip())
 
-  out = []
+  out: list[dict[str, Any]] = []
   for values in rows[1:]:
     if all(is_blank(v) for v in values):
       continue
