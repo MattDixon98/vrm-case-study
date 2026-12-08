@@ -3,3 +3,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 dist/
+output/
+*.egg-info/
+uv.lock

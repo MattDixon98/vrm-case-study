@@ -56,12 +56,12 @@ def net_by_date(flows: Iterable[Flow]) -> list[Flow]:
   return sorted(totals.items())
 
 
-def present_value(flows: Sequence[Flow], rate: float, on: date) -> float:
-  """Value on `on` of every flow dated on or after it, discounted at `rate`."""
+def present_value(flows: Sequence[Flow], rate: float, on_date: date) -> float:
+  """Value on `on_date` of every flow dated on or after it, discounted at `rate`."""
   total = 0.0
   for flow_date, amount in flows:
-    if flow_date >= on:
-      total += amount / (1 + rate) ** year_fraction(on, flow_date)
+    if flow_date >= on_date:
+      total += amount / (1 + rate) ** year_fraction(on_date, flow_date)
   return total
 
 
@@ -80,7 +80,9 @@ def xirr(flows: Iterable[Flow], tolerance: float = 1e-13, max_iterations: int = 
   # The flows must change sign exactly once (money out then money back, or the reverse).
   # Otherwise there may be no IRR or several, and choosing one would be a guess
   changes = 0
-  for (_, previous), (_, current) in zip(netted, netted[1:]):
+  for i in range(len(netted) - 1):
+    previous = netted[i][1]
+    current = netted[i + 1][1]
     if (previous > 0) != (current > 0):
       changes += 1
   if changes != 1:
@@ -92,7 +94,7 @@ def xirr(flows: Iterable[Flow], tolerance: float = 1e-13, max_iterations: int = 
     return present_value(netted, rate, start)
 
   def is_bracketed(lo: float, hi: float) -> bool:
-    """True when the present value has opposite signs at lo and hi, so the IRR is between them."""
+    """Check whether lo and hi sit either side of the IRR."""
     return (pv(lo) > 0) != (pv(hi) > 0)
 
   # Widen the range until the IRR is inside it
@@ -110,13 +112,16 @@ def xirr(flows: Iterable[Flow], tolerance: float = 1e-13, max_iterations: int = 
     mid = (lo + hi) / 2
     is_precise = hi - lo < tolerance
     is_float_limit = mid in (lo, hi)  # no float left between lo and hi
+    
     if is_precise or is_float_limit:
       break
+    
     mid_positive = pv(mid) > 0
     if mid_positive == lo_positive:
       lo = mid
     else:
       hi = mid
+  
   return (lo + hi) / 2
 
 
@@ -159,8 +164,8 @@ class FundAnalytics:
 
 def _projection_rate(rows: Sequence[CashflowRecord]) -> Decimal:
   """The client's projected FX rate for a currency, base per unit of local."""
-  # Taken from the largest cashflow, because the client rounds base amounts to whole
-  # units and that rounding distorts the rate least on the biggest amount
+  # Taken from the row with the largest local cashflow, because the client rounds base 
+  # amounts to whole units, which distorts exchange rates. Less impact on larger cashflow
   largest = max(rows, key=lambda r: abs(r.amount_local))
   return largest.implied_fx_rate
 
@@ -187,6 +192,7 @@ def nav_schedule(
     # Base-currency NAV at the client's projected FX rate is for reporting only, since hedging uses the local NAV
     nav_base = (nav * projection_rate).quantize(AMOUNT_PLACES)
     cashflow = to_amount(cash_on.get(valuation_date, 0.0))
+    
     schedule.append(
       NavPoint(
         fund_code=fund,
@@ -219,28 +225,43 @@ def fund_analytics(cashflows: Sequence[CashflowRecord]) -> FundAnalytics:
   currency_irrs: dict[Currency, IrrResult] = {}
   nav_schedules: dict[Currency, list[NavPoint]] = {}
   for currency in sorted(by_currency):
-    rows = by_currency[currency]
-    flows = [(c.cashflow_date, float(c.amount_local)) for c in rows]
+    flows: list[Flow] = []
+    for row in by_currency[currency]:
+      flows.append((row.cashflow_date, float(row.amount_local)))
+
     try:
       rate = xirr(flows)
     except IrrError as exc:
       raise IrrError(f"{fund} {currency.value}: {exc}") from None
+    
     currency_irrs[currency] = IrrResult(
-      fund_code=fund, currency=currency, scope=IrrScope.CURRENCY, irr=to_rate(rate),
+      fund_code=fund,
+      currency=currency,
+      scope=IrrScope.CURRENCY,
+      irr=to_rate(rate),
       method_version=METHOD_VERSION,
     )
+    
     nav_schedules[currency] = nav_schedule(
-      fund, currency, flows, rate, projection_rate=_projection_rate(rows)
+      fund, currency, flows, rate, projection_rate=_projection_rate(by_currency[currency])
     )
 
   # Fund IRR from the base amounts of every currency together
-  base_flows = [(c.cashflow_date, float(c.amount_base)) for c in cashflows]
+  base_flows: list[Flow] = []
+  for cashflow in cashflows:
+    base_flows.append((cashflow.cashflow_date, float(cashflow.amount_base)))
+  
   try:
     fund_rate = xirr(base_flows)
   except IrrError as exc:
     raise IrrError(f"{fund} (fund level): {exc}") from None
+  
   fund_irr = IrrResult(
-    fund_code=fund, currency=base, scope=IrrScope.FUND, irr=to_rate(fund_rate),
+    fund_code=fund,
+    currency=base,
+    scope=IrrScope.FUND,
+    irr=to_rate(fund_rate),
     method_version=METHOD_VERSION,
   )
+  
   return FundAnalytics(fund, base, currency_irrs, fund_irr, nav_schedules)

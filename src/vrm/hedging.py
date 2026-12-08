@@ -37,11 +37,11 @@ def add_months(d: date, months: int) -> date:
   last_day = calendar.monthrange(year, month)[1]
 
   # A month-end stays a month-end (30 Sep + 3 months = 31 Dec)
-  is_month_end = d.day == calendar.monthrange(d.year, d.month)[1]
-  if is_month_end:
+  if d.day == calendar.monthrange(d.year, d.month)[1]:
     return date(year, month, last_day)
 
-  # Otherwise the same day, cut short if the month is shorter (29 Nov + 3 months = 28 Feb)
+  # Otherwise the same day (15 Nov + 3 months = 15 Feb), cut short only if that day
+  # doesn't exist in the target month (29 Nov + 3 months = 28 Feb)
   return date(year, month, min(d.day, last_day))
 
 
@@ -60,7 +60,7 @@ def roll_dates(first: date, final: date, tenor_months: int = TENOR_MONTHS) -> It
 def decide_action(
   target: Decimal, live: Decimal, maturing: bool, min_trade: Decimal = Decimal(0)
 ) -> tuple[TradeAction | None, Decimal]:
-  """The trade that takes the `live` forwards still open up or down to the target hedge.
+  """The trade that moves the hedge from `live` (forwards still open) to `target`.
 
   `maturing` means a forward settles today, so a new one replacing it is a ROLL.
   """
@@ -74,8 +74,9 @@ def decide_action(
       return TradeAction.CLOSE, live
     return None, Decimal(0)
 
-  # Nothing open, so open the full target, as a ROLL if it replaces a forward settling
-  # today. In a projected schedule every quarter is this case
+  # No hedge open, so trade the whole target. 
+  # It's a ROLL if it replaces a forward settling today, otherwise NEW.
+  # Every quarter of a projected schedule lands here
   if live == 0:
     if target < min_trade:
       return None, Decimal(0)
@@ -83,11 +84,10 @@ def decide_action(
       return TradeAction.ROLL, target
     return TradeAction.NEW, target
 
-  # A forward is still open, which happens when projections are revised mid-forward
-  # (Part 4), so trade only the gap unless it's too small to bother with
+  # A forward is still open, which happens when projections are
+  # revised mid-forward, so trade only the gap unless it's too small
   gap = target - live
-  is_too_small = abs(gap) < min_trade or gap == 0
-  if is_too_small:
+  if abs(gap) < min_trade or gap == 0:
     return None, Decimal(0)
   if gap > 0:
     return TradeAction.INCREASE, gap
@@ -109,10 +109,21 @@ def _currency_schedule(
   min_trade: Decimal,
 ) -> list[HedgeTrade]:
   """The chain of forwards for one currency, one on each roll date."""
-  nav_on = {point.valuation_date: point for point in schedule}
-  first, final = schedule[0].valuation_date, schedule[-1].valuation_date
-  dates = list(roll_dates(first, final, tenor_months))
-  minor = Decimal(1).scaleb(-MINOR_UNITS[currency])
+  # NAV point for each valuation date, to look up roll dates directly
+  nav_on: dict[date, NavPoint] = {}
+  for nav_point in schedule:
+    nav_on[nav_point.valuation_date] = nav_point
+
+  # The schedule is sorted, so these are the first and final cashflow dates
+  first: date = schedule[0].valuation_date
+  final: date = schedule[-1].valuation_date
+
+  # A list rather than a generator, because the loop needs the next date for each value date
+  dates: list[date] = list(roll_dates(first, final, tenor_months))
+
+  # Smallest unit of the currency (0.01 for GBP, 1 for JPY), to round the target to
+  decimal_places = MINOR_UNITS[currency]
+  minor: Decimal = Decimal(1).scaleb(-decimal_places)
 
   trades: list[HedgeTrade] = []
   previous: HedgeTrade | None = None
@@ -125,17 +136,14 @@ def _currency_schedule(
         "Analytics must value every roll date."
       )
     # Settles on the next roll date, or on the final cashflow date for the last forward
-    is_last = i + 1 == len(dates)
-    if is_last:
+    if (i + 1) == len(dates):
       value_date = final
     else:
       value_date = dates[i + 1]
 
-    # Sized at NAV after that day's cashflow, because NAV on the first date is 0, and
-    # rounded to the currency's minor units
-    exposure = point.exposure_after_cashflow
-    target = (hedge_ratio * exposure).quantize(minor)
-    maturing = previous is not None and previous.value_date == trade_date
+    exposure = point.exposure_after_cashflow # NAV after today's cashflow (NAV on the first date is 0)
+    target = (hedge_ratio * exposure).quantize(minor) # amount to hedge, rounded to minor units
+    maturing = (previous is not None and previous.value_date == trade_date) # previous forward settles today
 
     # Nothing to trade, which breaks the chain of rolls
     action, notional = decide_action(target, Decimal(0), maturing, min_trade)
@@ -148,6 +156,7 @@ def _currency_schedule(
     if action is TradeAction.ROLL and previous is not None:
       rolled_from = previous.trade_ref
     trade_ref = make_trade_ref(analytics.fund_code, currency, trade_date, snapshot_id)
+    
     trade = HedgeTrade(
       trade_ref=trade_ref,
       fund_code=analytics.fund_code,
@@ -161,6 +170,7 @@ def _currency_schedule(
       hedge_ratio=hedge_ratio,
       notional_sell=notional,
     )
+    
     trades.append(trade)
     previous = trade
   return trades

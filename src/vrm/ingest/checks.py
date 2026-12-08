@@ -9,7 +9,7 @@ from statistics import median
 from typing import Any
 
 from vrm.ingest.results import FileRejected, make_issue
-from vrm.ingest.rows import try_deal_code, try_row_id
+from vrm.ingest.rows import read_deal_code, read_row_id
 from vrm.models import CashflowRecord, Issue, Severity
 
 # A row whose FX rate (base / local) differs from its deal's rate by
@@ -70,7 +70,7 @@ def reject_fx_outliers(
 
   bad: set[int] = set()
   for deal, deal_rows in by_deal.items():
-    # The deal's rate is the median of its rows, so a single bad row can't move it
+    # Get the deal's rate is the median of its rows, so a single bad row can't move it
     deal_rate = Decimal(median(r.implied_fx_rate for r in deal_rows))
 
     # A row off by more than the tolerance is rejected. This is also what confirms a
@@ -102,10 +102,10 @@ def drop_incomplete_deals(
   loaded_ids = {r.id for r in records}
   rejected_deals: set[str] = set()
   for row in rows:
-    row_id = try_row_id(row)
+    row_id = read_row_id(row)
     if row_id is not None and row_id in loaded_ids:
       continue
-    deal = try_deal_code(row)
+    deal = read_deal_code(row)
     if deal is not None:
       rejected_deals.add(deal)
 
@@ -113,10 +113,20 @@ def drop_incomplete_deals(
   if not rejected_deals:
     return records, rejected_deals
 
-  # Log each rejected deal and drop the rows of it that did load
-  dropped = Counter(r.deal_code for r in records if r.deal_code in rejected_deals)
+  # How many rows of each rejected deal did load, and so are about to be dropped
+  dropped: Counter[str] = Counter()
+  for record in records:
+    if record.deal_code in rejected_deals:
+      dropped[record.deal_code] += 1
+
+  # One error per rejected deal, in deal order
   for deal in sorted(rejected_deals):
     message = f"{deal} has rejected rows, so its other {dropped[deal]} rows are not loaded"
     issues.append(make_issue(None, "Deal", deal, Severity.ERROR, "deal_rejected", message))
-  complete = [r for r in records if r.deal_code not in rejected_deals]
+
+  # Keep only the records from deals with no rejected rows
+  complete: list[CashflowRecord] = []
+  for record in records:
+    if record.deal_code not in rejected_deals:
+      complete.append(record)
   return complete, rejected_deals

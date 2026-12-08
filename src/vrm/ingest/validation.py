@@ -12,7 +12,7 @@ from vrm.ingest.checks import (
   reject_fx_outliers,
 )
 from vrm.ingest.results import FileRejected, IngestResult
-from vrm.ingest.rows import REQUIRED_COLUMNS, try_row_id, validate_row
+from vrm.ingest.rows import REQUIRED_COLUMNS, read_row_id, validate_row
 from vrm.models import CashflowRecord, Issue
 
 # More rows rejected than this and the whole file is rejected (Part 2).
@@ -36,11 +36,11 @@ def validate_rows(rows: list[Mapping[str, Any]]) -> IngestResult:
   unidentified_rows = 0  # rejected rows with no usable ID
 
   # Clean and validate each row on its own
-  for position, row in enumerate(rows, start=2):  # row 1 is the header
+  for row in rows:
     record, row_issues = validate_row(row)
     issues.extend(row_issues)
     if record is None:
-      row_id = try_row_id(row)
+      row_id = read_row_id(row)
       if row_id is None:
         unidentified_rows += 1
       else:
@@ -68,5 +68,8 @@ def validate_rows(rows: list[Mapping[str, Any]]) -> IngestResult:
 
   # Never load part of a deal
   records, rejected_deals = drop_incomplete_deals(records, rows, issues)
+  
+  # Same order every time, whatever order the client sent the rows in
   records.sort(key=lambda r: (r.fund_code, r.deal_code, r.cashflow_date, r.id))
+  
   return IngestResult(records, issues, len(rows), rejected_deals)

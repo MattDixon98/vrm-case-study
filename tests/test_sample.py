@@ -116,12 +116,14 @@ def test_csv_export_of_the_sample_gives_the_same_cashflows(tmp_path, result):
     assert len(separators) == 124 + 126
 
 
-def test_cli(tmp_path, capsys):
+def test_cli(tmp_path):
     assert main([str(SAMPLE_XLSX), "--output", str(tmp_path)]) == 0
-    out = capsys.readouterr().out
-    assert "9.9507%" in out and "10.0476%" in out
     files = {p.name for p in (tmp_path / "fund-i").iterdir()}
     assert files == {"issues.csv", "irr.csv", "nav.csv", "hedge_trades.csv"}
+    with (tmp_path / "fund-i" / "irr.csv").open() as f:
+        irrs = {(r["scope"], r["currency"]): Decimal(r["irr"]) for r in csv.DictReader(f)}
+    assert irrs[("CURRENCY", "GBP")].quantize(Decimal("0.000001")) == EXPECTED_IRRS[Currency.GBP]
+    assert irrs[("FUND", "EUR")].quantize(Decimal("0.000001")) == EXPECTED_FUND_IRR
     with (tmp_path / "fund-i" / "hedge_trades.csv").open() as f:
         assert len(list(csv.DictReader(f))) == 40
 

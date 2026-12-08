@@ -38,7 +38,7 @@ OPTIONAL_COLUMNS = {"Deal ID"}
 REQUIRED_COLUMNS = [c for c in COLUMNS if c not in OPTIONAL_COLUMNS]
 
 
-def try_row_id(row: Mapping[str, Any]) -> int | None:
+def read_row_id(row: Mapping[str, Any]) -> int | None:
   """Get the ID for a row that's erroring. Used to name rows that fail validation."""
   try:
     return clean_row_id(row.get("ID")).value
@@ -46,7 +46,7 @@ def try_row_id(row: Mapping[str, Any]) -> int | None:
     return None
 
 
-def try_deal_code(row: Mapping[str, Any]) -> str | None:
+def read_deal_code(row: Mapping[str, Any]) -> str | None:
   """Work out which deal a rejected row belonged to, from whatever can still be read."""
   # Without a fund name the deal can't be known
   try:
@@ -66,7 +66,7 @@ def try_deal_code(row: Mapping[str, Any]) -> str | None:
 
 def validate_row(row: Mapping[str, Any]) -> tuple[CashflowRecord | None, list[Issue]]:
   """Clean each field, then check the row against the contract. The record is None if rejected."""
-  row_id = try_row_id(row)
+  row_id = read_row_id(row)
   issues: list[Issue] = []
   values: dict[str, Any] = {}
   failed = False
