@@ -1,0 +1,7 @@
+# Versions the module was built and tested with. Ranges are in pyproject.toml.
+pydantic==2.14.4
+openpyxl==3.1.5
+pytest==9.2.0
+
+# Installs the vrm package itself so `python -m vrm` and the tests can import it
+-e .

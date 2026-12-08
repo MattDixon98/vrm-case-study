@@ -91,9 +91,9 @@ Two small tables keep track of the pipeline itself.
 
 | Component | Responsible for | Writes |
 |---|---|---|
-| **Ingestion** | Landing files, column mappings per client, validation and cleaning (Part 3's `cleaning.py`, `models.py`, `ingest.py`), loading the snapshot | Raw files, `ingestion_batch`, `data_issue`, `dim_fund`, `dim_deal`, `dim_snapshot`, `cashflow` |
+| **Ingestion** | Landing files, column mappings per client, validation and cleaning (Part 3's `cleaning.py`, `models.py` and the `ingest` package), loading the snapshot | Raw files, `ingestion_batch`, `data_issue`, `dim_fund`, `dim_deal`, `dim_snapshot`, `cashflow` |
 | **Analytics** | IRR and NAV (Part 3's `analytics.py`), using only the snapshot's cashflows and the client's FX rates | `irr`, `nav` |
-| **Hedging** | Hedge policy (100% ratio, 3-month tenor, roll calendar, minimum trade size), comparing target vs live trades, the trade lifecycle | `fx_hedge_trade` |
+| **Hedging** | Hedge policy (100% ratio, 3-month tenor, roll calendar, minimum trade size), comparing target vs live trades (Part 3's `hedging.py`), the trade lifecycle | `fx_hedge_trade` |
 | **Market data** | FX spot and forward rates, holiday calendars | Rate tables, business-day flags in `dim_date` |
 | **Serving** | Read-only API and dashboards over the warehouse | Nothing |
 
